@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Moonfire.Ansi;
 using Moonfire.Ansi.Models;
 
@@ -16,10 +17,9 @@ internal class RenderState(int bufferSize = 4096)
     internal (int X, int Y) OutputStart;
     internal (int X, int Y) Cursor;
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     internal void FlushToAsb(AnsiStringBuilder asb)
     {
-        if (OutputIndex == 0)
-            return;
 
         //Change to new style, append text, move cursor if cursor not in the correct place already
         asb.Append(

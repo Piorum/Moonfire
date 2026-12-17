@@ -1,20 +1,24 @@
 using System.Collections.Concurrent;
 using Moonfire.Logging;
 using Moonfire.Shared;
+using Moonfire.Rendering.Models;
 
 namespace Moonfire.Rendering;
 
-internal class RenderQueue
+internal class RenderQueue(TimeSpan batchTimeout)
 {
     // BlockingCollection replaces Channel for synchronous producer-consumer queuing
     private readonly BlockingCollection<Action> renderQueue = [];
 
     private readonly List<Action> runningActions = [];
 
+    private readonly PrecisionTimer.WaitConfiguration waitConfiguration = PrecisionTimer.CreateConfiguration(batchTimeout, batchTimeout * 0.02);
+
     internal readonly List<(int x, int y, int w, int h)> clearTasks = [];
     internal readonly List<Action> postRenderTasks = [];
 
-    internal bool WaitAndRun(TimeSpan batchTimeout, CancellationToken token)
+
+    internal bool WaitAndRun(CancellationToken token)
     {
         runningActions.Clear();
 
@@ -23,7 +27,7 @@ internal class RenderQueue
         runningActions.Add(firstAction);
 
         // Wait for batch timeout to allow near-simultaneous render commands to arrive
-        PrecisionTimer.SpinWait(batchTimeout, 20, token);
+        PrecisionTimer.SpinWait(waitConfiguration, token);
 
         // Drain any actions that arrived during the wait
         while (renderQueue.TryTake(out var action))
@@ -38,6 +42,17 @@ internal class RenderQueue
         }
 
         return runningActions.Count > 0 && !token.IsCancellationRequested;
+    }
+
+    internal void RunClearTasks(TerminalBuffer buffer)
+    {
+        if(clearTasks.Count != 0)
+        {
+            foreach(var clearTask in clearTasks)
+                buffer.Fill(clearTask, TerminalCell.Junk);
+                
+            clearTasks.Clear();
+        }
     }
 
     internal void RunPostRenderTasks()

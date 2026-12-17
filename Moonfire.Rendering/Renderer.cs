@@ -1,4 +1,5 @@
-﻿using Moonfire.Ansi;
+﻿using System.Runtime.InteropServices;
+using Moonfire.Ansi;
 using Moonfire.Glyph;
 using Moonfire.Logging;
 using Moonfire.Rendering.Models;
@@ -9,8 +10,8 @@ public class Renderer
 {
     private static readonly TerminalWriter writer = new();
 
-    private readonly RenderQueue renderQueue = new();
-    private readonly DoubleBuffer buffer ;
+    private readonly RenderQueue renderQueue;
+    private readonly DoubleBuffer buffer;
     
     private readonly ResizeHelper resizeHelper;
 
@@ -23,6 +24,7 @@ public class Renderer
         _batchTimeout = batchTimeout ?? TimeSpan.FromMicroseconds(100);
 
         resizeHelper = new(this);
+        renderQueue = new(_batchTimeout);
         buffer = DoubleBuffer.New(_rootView.SizeX, _rootView.SizeY);
     }
 
@@ -43,14 +45,15 @@ public class Renderer
 
         asb.EnterAlternateScreen().HideCursor().ClearScreen();
         writer.Write(asb);
-        
-        EnqueueAction(_rootView.Invalidate);
 
-        while(!token.IsCancellationRequested)
+        try
         {
-            try
+            
+            EnqueueAction(_rootView.Invalidate);
+
+            while(!token.IsCancellationRequested)
             {
-                var shouldRender = renderQueue.WaitAndRun(_batchTimeout, token);
+                var shouldRender = renderQueue.WaitAndRun(token);
 
                 Logger.Debug(nameof(Rendering), $"[Starting New Render Cycle]");
                 var renderStartTime = DateTime.Now;
@@ -62,12 +65,14 @@ public class Renderer
 
                 Logger.Debug(nameof(Rendering), $" - (Total:    {(DateTime.Now - renderStartTime).TotalMicroseconds}us)");
             }
-            catch (OperationCanceledException) {} //Expected
         }
-
-        asb.Clear();
-        asb.ExitAlternateScreen().ShowCursor();
-        writer.Write(asb);
+        catch (OperationCanceledException) {} //Expected
+        finally
+        {
+            asb.Clear();
+            asb.ExitAlternateScreen().ShowCursor();
+            writer.Write(asb);
+        }
     }
 
     private void Render(AnsiStringBuilder asb, RenderState rs)
@@ -80,13 +85,7 @@ public class Renderer
         _rootView.Draw(new TerminalContext(buffer.BackBuffer));
 
         //Excute manual clear tasks
-        if(renderQueue.clearTasks.Count != 0)
-        {
-            foreach(var clearTask in renderQueue.clearTasks)
-                buffer.FrontBuffer.Fill(clearTask, TerminalCell.Junk);
-                
-            renderQueue.clearTasks.Clear();
-        }
+        renderQueue.RunClearTasks(buffer.FrontBuffer);
 
         //Clear builder, reset state
         asb.Clear();
@@ -98,21 +97,28 @@ public class Renderer
 
         for (int y = 0; y < _rootView.SizeY; y++)
         {
-            int x = 0;
             var offset = y * width;
+            var frontRow = frontBuffer.Slice(offset, width);
+            var backRow = backBuffer.Slice(offset, width);
+
+            if (MemoryMarshal.Cast<TerminalCell, ulong>(frontRow).SequenceEqual(MemoryMarshal.Cast<TerminalCell, ulong>(backRow)))
+                continue;
+
+            int x = 0;
             while(x < width)
             {
-                var cell = backBuffer[offset + x];
+                var cell = backRow[x];
                 
-                if(cell == frontBuffer[offset + x])
+                if(cell == frontRow[x])
                 {
-                    rs.FlushToAsb(asb);
+                    if(rs.OutputIndex != 0)
+                        rs.FlushToAsb(asb);
 
                     x += cell.Width;
                     continue;
                 }
 
-                if(cell.StyleId != rs.CurrentStyleId)
+                if(cell.StyleId != rs.CurrentStyleId && rs.OutputIndex != 0)
                     rs.FlushToAsb(asb);
 
                 if(rs.OutputIndex == 0)
@@ -134,7 +140,6 @@ public class Renderer
                 }
 
                 var bytes = glyph.GraphemeCluster.AsSpan();
-
                 bytes.CopyTo(rs.OutputBuffer.AsSpan(rs.OutputIndex));
 
                 rs.OutputIndex += bytes.Length;
@@ -144,7 +149,8 @@ public class Renderer
                 if(glyph.VisualWidth > 1 && glyph.RealWidth < glyph.VisualWidth)
                     rs.OutputBuffer[rs.OutputIndex++] = (byte)' ';
             }
-            rs.FlushToAsb(asb);
+            if(rs.OutputIndex != 0)
+                rs.FlushToAsb(asb);
         }
         //Append final escape codes like resetting properties
         asb.ResetProperties();

@@ -34,15 +34,6 @@ public readonly struct TerminalCell(ulong value)
     public static bool operator ==(TerminalCell left, TerminalCell right) => left.Value == right.Value;
     public static bool operator !=(TerminalCell left, TerminalCell right) => left.Value != right.Value;
 
-    public static readonly TerminalCell Blank;
-    public static readonly TerminalCell Junk;
-
-    static TerminalCell()
-    {
-        var (id, width) = GlyphFactory.GetGlyphIds(" ").First();
-        var styleId = AnsiStyleFactory.GetStyleId((null, null, AnsiProperty.None));
-
-        Blank = new(id, width, styleId);
-        Junk = new(0,1,-1);
-    }
+    public static readonly TerminalCell Blank = new(0, 1, 0);
+    public static readonly TerminalCell Junk = new(0, 1, -1);
 }
